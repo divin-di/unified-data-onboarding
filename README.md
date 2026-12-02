@@ -1,103 +1,61 @@
-# Unified-data-onboarding
+# Unified Data Onboarding Platform
 
+**Metadata-driven batch ingestion | PySpark · Azure Databricks · Parquet · YAML**
 
-The Unified Data Onboarding Platform is a configurable, The project ingests real-time cryptocurrency transaction data from Binance using Kafka and WebSocket APIs to local storage and ingested by batch to ADLS manually and processes it through a medallion architecture (Bronze/Silver). It supports multiple-format ingestion (JSON, CSV),  schema validation, data quality enforcement, and Bronze/Silver layering using Apache Spark on Databricks, orchestrated by Azure Data Factory.
+A reusable ingestion framework designed to reduce dataset-specific ETL development. Dataset configuration drives CSV/JSON ingestion, schema checks, quality rules, quarantine and Bronze/Silver processing.
 
-1.1 Business Objectives
+## Architecture
 
-  - Rapid onboarding of new datasets without code changes
-  - Isolation of bad data without pipeline failure
-  - Environment portability (local → dev → prod)
-  - Observability and auditability
-  - Analytics ready data
-  
-1.2 High-Level Architecture
+```mermaid
+flowchart LR
+ A[Raw CSV or JSON] --> B[Universal reader]
+ C[YAML and JSON schemas] --> B
+ B --> D[Schema and DQ validation]
+ D --> E[Bronze good Parquet]
+ D --> F[Bronze bad Parquet]
+ E --> G[Silver transformation]
+ G --> H[Partitioned Silver Parquet]
+ D -.-> I[Run metadata]
+ G -.-> I
+ I --> J[Parquet audit history]
+```
 
-Source Systems → ADLS (Raw) → Databricks (Bronze) → Databricks (Silver)
-                           ↘ Metadata Store
-ADF orchestrates execution and passes runtime configuration.
+The upstream [Kafka ingestion project](https://github.com/divin-di/Binance_Transaction_Streaming) can supply landed events. Transfer to cloud storage and ADF orchestration are deployment integration steps, not automated by this repository.
 
-1.3 Architecture Diagram (Conceptual)
+## Implementation map
 
+| Component | Source |
+|---|---|
+| Runtime widgets and dataset selection | [main.py](src/pipeline/main.py) |
+| Layer processing and status | [dataset_processor.py](src/pipeline_logic/dataset_processor.py) |
+| Format routing and schema parsing | [universal_reader.py](src/readers/universal_reader.py) |
+| Validation | [validation](src/validation/) |
+| Audit history | [run_metadata_writer.py](src/observability/run_metadata_writer.py) |
+| Dataset configuration | [pipeline.yml](configs/pipeline.yml) |
 
-![unified-data-onboarding](https://github.com/user-attachments/assets/ce5f1bb0-3a34-44d0-8f5f-906d0bbda8e5)
+## Run in Databricks
 
+1. Import the repository into a Databricks workspace with Spark available.
+2. Install dependencies from requirements.txt and configure authorized storage access.
+3. Adapt the workspace paths in the entrypoint and processor and the dataset paths in YAML to your environment. Prepare the JSON schema and raw files.
+4. Run the entrypoint in a notebook context with dbutils available. Set widgets config_path, layer (bronze, silver or both), and dataset (all or a configured name).
+5. Inspect good/bad Bronze outputs, Silver partitions and metadata under the configured storage locations.
 
+Do not run against production storage without reviewing overwrite behavior.
 
+## Design decisions and review
 
-2. Data Source
+- Batch-first execution separates ingestion from downstream processing.
+- Bronze isolates rejected records; Silver reads accepted Parquet and adds ingestion metadata.
+- Silver uses overwrite mode and ingestion-date partitioning; incremental merge semantics are not implemented.
+- The processor emits flat counters, while the metadata writer expects nested metrics and timestamps. Audit counters may be zero or incomplete until aligned.
+- Workspace and metadata paths are hard-coded; portability requires configuration changes.
+- Critical dataset exceptions can be returned as metadata rather than failing orchestration. Validate failure propagation and schema fallback behavior.
 
-Raw data is sourced from Binance transaction streams via the Binance WebSocket API. A Kafka producer consumes real-time market and transaction events and publishes them to Kafka topics. A Kafka consumer persists the raw events to a local landing folder for downstream batch-style processing. (https://github.com/divin-di/Binance_Transaction_Streaming)
+## Validation checklist
 
-3. Low Level Design (LLD)
-   
-3.1 Code Structure
-src/readers        → Input readers (json, csv, universal)
-src/validation     → Schema & DQ validation
-src/transforms     → Bronze → Silver transformations
-src/writers        → Output writers
-src/observability  → Metadata logging
-src/utils              → Configuration loader
-configs/           → Dataset configurations
-schemas/           → Schema definitions
-src/pipeline/main.py            → Pipeline entrypoint
-src/pipeline_logic/dataset_processor.py     →Processing dataset
+Use synthetic CSV/JSON inputs containing valid and invalid rows. Reconcile input, accepted and rejected counts; verify audit counts, failure signaling and rerun behavior. Runtime tests have not been performed as part of this documentation review.
 
-3.2 process_layer() Design
+## Roadmap
 
-process_layer() is a reusable execution unit responsible for:
-- Reading data
-- Applying validation/transformation
-- Writing outputs
-- Collecting metadata
-
-It supports both Bronze and Silver layers via configuration-driven logic.
-
-3.3 Configuration Model
-
-Each dataset is defined declaratively in YAML. ADF injects the appropriate config path at runtime. This enables onboarding of unlimited datasets without modifying code.
-
-3.4 Error Handling Strategy
-
-- Schema failures → Bronze bad
-- DQ failures → Bronze bad
-- Pipeline continues processing valid records
-- Critical failures logged with status = CRITICAL_ERROR
-- 
-3.5 Metadata & Observability
-  
-Each run records:
-- run_id
-- dataset name
-- layer
-- record counts
-- duration
-- status
-- records_good
-- records_processed
-- records_bad
-- environment
-
-Metadata is written as parquet for downstream monitoring.
-
-4. Non-Functional Requirements
-   
-- Scalability: Spark-based execution
-- Reliability: Bad data isolation
-- Maintainability: Modular design
-- Portability: No hard-coded paths
-- Cost Efficiency: Batch-first execution
-  
-5. Deployment & Orchestration
-- GitHub as source control
-- Databricks Repo sync
-- ADLS mounted to Databricks
-- ADF triggers Databricks jobs with environment configs
-  
-6. Future Enhancements
-  
-- Kafka / streaming ingestion
-- Delta Lake
-- Gold layer
-- Data quality dashboards
-- Schema versioning & evolution
+Align metadata contracts, externalize paths, add automated tests and idempotent Delta writes, then integrate orchestration and monitoring. Gold and native streaming processing are future extensions.
